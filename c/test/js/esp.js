@@ -43,6 +43,33 @@ const Esp32 = {
     return image;
   },
 
+  /* Which image goes into the module (2026-12-05).
+   *
+   * The combined image is ONE write from 0x1000 to the end of the application,
+   * and the system firmware erases the whole range first. That range holds the
+   * module's own saved data (NVS, 0x9000-0xDFFF): its Wi-Fi name and password,
+   * its cloud pairing key and its station id. So every update that wrote the
+   * combined image left the station unpaired and off the Wi-Fi - GATE answers
+   * "none" to a new key and the station has to be re-paired from the website.
+   *
+   *   full = true  : the combined image - a module that was never programmed
+   *                  (first installation) or was replaced. Saved data erased.
+   *   full = false : the application alone at 0x10000 - an update of a module
+   *                  that already runs. Boot loader, partition table and the
+   *                  saved data are not touched.
+   * The system firmware takes ONE module image per session, so the saved-data
+   * area cannot be skipped inside a combined write. */
+  pickImage(files, full) {
+    if (full && this.hasCompleteSet(files)) {
+      Util.info("Cloud module: WHOLE image (new or replaced module) - its saved Wi-Fi and pairing are erased.");
+      return { image: this.buildCombinedImage(files), addr: this.BASE_ADDR, full: true };
+    }
+    if (full) Util.warn("Cloud module: whole image asked for, but the package holds the application only.");
+    else Util.info("Cloud module: application only at " + Util.hex(this.APP_ONLY_ADDR, 5) +
+      " - saved Wi-Fi and pairing are kept.");
+    return { image: files.firmware, addr: this.APP_ONLY_ADDR, full: false };
+  },
+
   hasCompleteSet(files) {
     return this.LAYOUT.every(p => files && files[p.key] && files[p.key].length > 0);
   }

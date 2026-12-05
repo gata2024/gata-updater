@@ -458,6 +458,15 @@ const Flows = {
    *   onDeviceLine(line),
    * }
    */
+  /* 2026-12-05: does the cloud module get the WHOLE image? Only a module that
+   * was never programmed needs it - a first installation, or a module that was
+   * replaced (ctx.espNewModule, its own tick box). An ordinary update writes
+   * the application alone, so the module keeps its Wi-Fi and its cloud pairing
+   * key (see Esp32.pickImage). */
+  _espFull(ctx) {
+    return !!(ctx && (ctx.firstInstall || ctx.espNewModule));
+  },
+
   async runFullUpdate(ctx) {
     if (this.running) throw new UploaderError("An update is already running.");
     const mode = ctx.mode || "both";
@@ -514,14 +523,7 @@ const Flows = {
         this._ck();
         if (!hasEsp) throw new UploaderError(I18N.t("err.noEsp"), I18N.t("hint.noEsp"));
 
-        let image, addr;
-        if (Esp32.hasCompleteSet(ctx.pkg.esp)) {
-          image = Esp32.buildCombinedImage(ctx.pkg.esp);
-          addr = Esp32.BASE_ADDR;
-        } else {
-          image = ctx.pkg.esp.firmware;
-          addr = Esp32.APP_ONLY_ADDR;
-        }
+        const { image, addr } = Esp32.pickImage(ctx.pkg.esp, this._espFull(ctx));
         step("esp", "active", I18N.t("d.espFound"), 0);
         await bl.espWrite(addr, image,
           f => step("esp", "active", I18N.t("d.espProg", { p: Math.round(f * 100) }), f),
@@ -637,14 +639,7 @@ const Flows = {
         }
 
         if (hasEsp && ctx.pkg.esp) {
-          let image, addr;
-          if (Esp32.hasCompleteSet(ctx.pkg.esp)) {
-            image = Esp32.buildCombinedImage(ctx.pkg.esp);
-            addr = Esp32.BASE_ADDR;
-          } else {
-            image = ctx.pkg.esp.firmware;
-            addr = Esp32.APP_ONLY_ADDR;
-          }
+          const { image, addr } = Esp32.pickImage(ctx.pkg.esp, this._espFull(ctx));
           step("esp", "active", I18N.t("d.espFound"), 0);
           await bl.espWrite(addr, image,
             f => step("esp", "active", I18N.t("d.espProg", { p: Math.round(f * 100) }), f),
@@ -1070,12 +1065,7 @@ const Flows = {
       }
       const hasEsp = await bl.espDetect(true);
       if (!hasEsp) throw new UploaderError(I18N.t("err.noEsp"), I18N.t("hint.noEsp"));
-      let image, addr;
-      if (Esp32.hasCompleteSet(ctx.pkg.esp)) {
-        image = Esp32.buildCombinedImage(ctx.pkg.esp); addr = Esp32.BASE_ADDR;
-      } else {
-        image = ctx.pkg.esp.firmware; addr = Esp32.APP_ONLY_ADDR;
-      }
+      const { image, addr } = Esp32.pickImage(ctx.pkg.esp, this._espFull(ctx));
       await bl.espWrite(addr, image, f => ctx.onProgress && ctx.onProgress("esp", f));
       try { await bl.t.close(); } catch (e) { /* ignore */ }
       Util.ok("ESP32 update finished - controller restarts.");

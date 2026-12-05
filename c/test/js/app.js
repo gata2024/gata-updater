@@ -962,6 +962,7 @@ const App = {
         preDfu: picked && picked.dfu ? picked.dfu : null,
         board: this.board(),
         firstInstall: !!(this.$("chkFirstInstall") && this.$("chkFirstInstall").checked),
+        espNewModule: !!(this.$("chkEspNew") && this.$("chkEspNew").checked),
         demo: this.demo(),
         demoHasEsp: store.getItem("gata.demoEsp") !== "0",
         demoHasExp: true,

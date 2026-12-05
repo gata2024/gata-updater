@@ -129,6 +129,12 @@
       <small data-i18n="opt.firstInstallDesc">Also prepares the settings &amp; logs memory (full erase + format) so the controller starts clean. Do not use on a controller that is already in service — its settings and logs would be lost.</small></span>
     </label>
 
+    <label class="firstinstall">
+      <input type="checkbox" id="chkEspNew">
+      <span><b data-i18n="opt.espNew">New or replaced cloud module</b>
+      <small data-i18n="opt.espNewDesc">Writes the whole cloud module. Use it only for a module that was never programmed or was replaced: it erases the module's saved Wi-Fi and its cloud pairing. Leave it off for an update, so the station stays paired.</small></span>
+    </label>
+
     <div class="actions">
       <button id="btnUpdateNow" class="btn action prime one">
         <span class="acticon both"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M13 2 4.5 13.5h5L9.5 22 19 10h-5.5L13 2z"/></svg></span>
