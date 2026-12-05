@@ -208,6 +208,7 @@ const Flows = {
         await bl.handshake();
         step("system", "done", I18N.t("d.sysSkipped"), 1);
         step("connect", "done", I18N.t("d.connected"), 1);
+        ctx._probeEntry = "already";               // no application was running
         return bl;                                 // already in update mode
       } catch (e) {
         if (e.message === I18N.t("err.cancelled")) throw e;
@@ -273,6 +274,7 @@ const Flows = {
           await bl2.handshake();
           step("system", "done", I18N.t("d.sysCmd"), 1);
           step("connect", "done", I18N.t("d.connected"), 1);
+          ctx._probeEntry = "app";                 // the running application restarted itself
           return bl2;
         } catch (e) {
           if (e.message === I18N.t("err.cancelled")) throw e;
@@ -303,6 +305,7 @@ const Flows = {
           await bl3.handshake();
           step("system", "done", I18N.t("d.sysCmd"), 1);
           step("connect", "done", I18N.t("d.connected"), 1);
+          ctx._probeEntry = "app";
           return bl3;
         }
       } catch (e) {
@@ -389,6 +392,11 @@ const Flows = {
    * application reboots itself into update mode via enterBootloader, and the
    * BOOT-button + DFU path remains as the fallback for old/blank firmware. */
   async _establishUpdateMode(ctx, step) {
+    /* 2026-12-05: is this a RUNNING STATION? Only then may the cloud module
+     * keep its saved data (see _espFull). Decided here, once, from how update
+     * mode was reached - never from a later restart inside the flow. */
+    ctx._espKeepOk = false;
+    ctx._probeEntry = null;
     if (ctx.demo) return this._dfuCycle(ctx, step);
 
     step("connect", "active", I18N.t("d.waitPort"), null);
@@ -441,9 +449,16 @@ const Flows = {
 
     if (transport && !bootModeChosen) {
       const bl = await this._probeOrCommand(ctx, transport, step);
-      if (bl) return bl;
+      if (bl) {
+        ctx._espKeepOk = (ctx._probeEntry === "app");
+        Util.info(ctx._espKeepOk
+          ? "This controller was running its software - a station in service: the cloud module keeps its Wi-Fi and pairing."
+          : "This controller was not running any software - treated as a new board: the cloud module is written whole.");
+        return bl;
+      }
       step("connect", "active", I18N.t("d.waitPort"), null);
     }
+    Util.info("Update mode reached through BOOT mode - treated as a new board: the cloud module is written whole.");
     return this._dfuCycle(ctx, step);
   },
 
@@ -458,13 +473,25 @@ const Flows = {
    *   onDeviceLine(line),
    * }
    */
-  /* 2026-12-05: does the cloud module get the WHOLE image? Only a module that
-   * was never programmed needs it - a first installation, or a module that was
-   * replaced (ctx.espNewModule, its own tick box). An ordinary update writes
-   * the application alone, so the module keeps its Wi-Fi and its cloud pairing
-   * key (see Esp32.pickImage). */
+  /* 2026-12-05: does the cloud module get the WHOLE image?
+   *
+   * A module that was never programmed needs it, or it does not start. The
+   * updater cannot read the module, so it goes by the controller:
+   *   - reached in BOOT mode, or found waiting in update mode with no software
+   *     running            -> a NEW board (user: "I need this to work in a brand
+   *                           new board") -> whole image, no tick needed;
+   *   - "First installation" or "New or replaced cloud module" ticked
+   *                        -> whole image;
+   *   - the controller was RUNNING its software and restarted itself into
+   *     update mode        -> a station in service -> the application alone, so
+   *                           the module keeps its Wi-Fi and its pairing key
+   *                           (see Esp32.pickImage).
+   * Anything not known to be a running station gets the whole image: a module
+   * that loses its pairing can be paired again, a module written without its
+   * boot loader is dead until someone finds out why. */
   _espFull(ctx) {
-    return !!(ctx && (ctx.firstInstall || ctx.espNewModule));
+    if (!ctx) return true;
+    return !!(ctx.firstInstall || ctx.espNewModule || ctx._espKeepOk !== true);
   },
 
   async runFullUpdate(ctx) {

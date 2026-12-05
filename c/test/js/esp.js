@@ -61,7 +61,7 @@ const Esp32 = {
    * area cannot be skipped inside a combined write. */
   pickImage(files, full) {
     if (full && this.hasCompleteSet(files)) {
-      Util.info("Cloud module: WHOLE image (new or replaced module) - its saved Wi-Fi and pairing are erased.");
+      Util.info("Cloud module: WHOLE image (new board, new or replaced module) - a module that was in use loses its saved Wi-Fi and pairing.");
       return { image: this.buildCombinedImage(files), addr: this.BASE_ADDR, full: true };
     }
     if (full) Util.warn("Cloud module: whole image asked for, but the package holds the application only.");
