@@ -541,6 +541,7 @@ const Flows = {
        * checked HERE - before the erase, so a board that is refused keeps the
        * software it has. See _requireEspGate. */
       await this._requireEspGate(ctx, bl, step, espPossible);
+      if (ctx._gateBl) bl = ctx._gateBl;      /* the check restarted the controller */
 
       /* Erase external flash FIRST - this closes the 15 s window for good. */
       step("app", "active", I18N.t("d.extErase"), 0);
@@ -770,7 +771,25 @@ const Flows = {
    *
    * Returns true when the check ran and a module answered, false when the
    * version does not ask for it. Throws when the board is refused. */
+  /* Back into update mode after a restart in the middle of a flow: the port the
+   * person already approved, then whoever answers on it (the update program, or
+   * the application, which is asked to restart into update mode). null = could
+   * not be reached. */
+  async _reachUpdateModeAgain(ctx, step) {
+    for (let i = 0; i < 10; i++) {
+      this._ck();
+      const t = await Transport.reconnect();
+      if (t) {
+        const bl = await this._probeOrCommand(ctx, t, step);
+        if (bl) return bl;
+      }
+      await Util.sleep(1200);
+    }
+    return null;
+  },
+
   async _requireEspGate(ctx, bl, step, espPossible) {
+    if (ctx) ctx._gateBl = null;
     if (!ctx.pkg || ctx.pkg.requireEsp !== true) return false;
     /* controller-only runs hide the cloud-module row: report on a visible one */
     const row = ctx.mode === "controller" ? "app" : "esp";
@@ -787,6 +806,37 @@ const Flows = {
     } else {
       found = await bl.espDetect(true);
       this._ck();
+
+      /* 2026-12-05 (field: a board WITH a cloud module was refused): one
+       * unanswered check must not refuse the board. The module can miss its
+       * first SYNC, and after a miss the update program shuts its module port
+       * for the rest of that session - asking again on the same connection can
+       * never succeed (the same thing the full update already handles after
+       * its erase). So: restart the controller - nothing is erased, it comes
+       * back with the software it has - bring it into update mode again and
+       * ask once more on a fresh session. Still no answer = refused. */
+      if (!found && !ctx.demo) {
+        Util.warn("The cloud module did not answer - restarting the controller and asking once more (nothing is erased)...");
+        step(row, "active", I18N.t("d.espReqRetry"), null);
+        try { await bl.jump(); } catch (e) { /* no reply expected */ }
+        await this._safeClose(bl.t);
+        await Util.sleep(4000);
+        let bl2 = null;
+        try { bl2 = await this._reachUpdateModeAgain(ctx, step); }
+        catch (e) {
+          if (e.message === I18N.t("err.cancelled")) throw e;
+          Util.warn("Could not get back into update mode for the second check: " + e.message);
+        }
+        if (bl2) {
+          bl = bl2;
+          ctx._gateBl = bl2;            /* the caller goes on with THIS connection */
+          step(row, "active", I18N.t("d.espReqCheck"), null);
+          found = await bl.espDetect(false);
+          this._ck();
+          Util.info(found ? "Cloud module found on the second check."
+                          : "Cloud module still not answering on a fresh session.");
+        }
+      }
     }
 
     if (found) {
@@ -901,11 +951,12 @@ const Flows = {
         throw new UploaderError(I18N.t("val.main", { f: "M*.bin" }));
       }
       await this._acquireWakeLock();
-      const bl = await this._connectBootloader(ctx, { tries: 3 });
+      let bl = await this._connectBootloader(ctx, { tries: 3 });
       /* 2026-12-05: the same "only for boards with a cloud module" check as
        * the full update, before the erase */
       await this._requireEspGate(ctx, bl, () => {},
         (bl.blVersion || 0) >= 0x00010009 || Cloud.boardNum(bl.boardRev || ctx.board) < 6);
+      if (ctx._gateBl) bl = ctx._gateBl;      /* the check restarted the controller */
       await bl.format(sec => ctx.onProgress && ctx.onProgress("erase", sec));
       await bl.writeApp(ctx.pkg.controller, f => ctx.onProgress && ctx.onProgress("write", f));
       await bl.verify();
