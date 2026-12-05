@@ -398,6 +398,13 @@ const App = {
         tag.className = "tag esp"; tag.textContent = I18N.t("tag.esp");
         name.appendChild(tag);
       }
+      /* 2026-12-05: installs only on a board with a cloud module */
+      if (v.requireEsp === true) {
+        const tag = document.createElement("span");
+        tag.className = "tag esp"; tag.textContent = I18N.t("tag.espReq");
+        tag.title = I18N.t("tag.espReqTitle");
+        name.appendChild(tag);
+      }
       const notes = document.createElement("div");
       notes.className = "vnotes";
       notes.textContent = v.notes || "";

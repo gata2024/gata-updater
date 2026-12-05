@@ -271,6 +271,16 @@ const LocalSource = {
       return pkg;
     }
 
+    /* 2026-12-05: firmware delivered INSIDE the app can be marked "only for
+     * boards with a cloud module" too (receipt.require_esp, written by the
+     * Release Manager tick box) - otherwise the copy inside the app would be
+     * a way around the rule the cloud version carries. Files a person picks
+     * by hand have no receipt and are not checked. */
+    pkg.requireEsp = !!(receipt && receipt.require_esp === true);
+    if (pkg.requireEsp) {
+      Util.info("The firmware inside this app is for boards with a cloud module only.");
+    }
+
     if (needs.controller) {
       const chosen = mainName || (found.mains[0] && found.mains[0].name);
       if (!chosen) {

@@ -535,6 +535,11 @@ const Flows = {
       }
 
       /* ====================================== modes: controller / both ==== */
+      /* A version published as "only for boards with a cloud module" is
+       * checked HERE - before the erase, so a board that is refused keeps the
+       * software it has. See _requireEspGate. */
+      await this._requireEspGate(ctx, bl, step, espPossible);
+
       /* Erase external flash FIRST - this closes the 15 s window for good. */
       step("app", "active", I18N.t("d.extErase"), 0);
       await bl.format(sec => step("app", "active",
@@ -618,6 +623,17 @@ const Flows = {
           this._ck();
           Util.info(hasEsp ? "Cloud module found on the second check."
                            : "Cloud module still not answering - treating this board as having none.");
+        }
+
+        /* "Needs a cloud module" version: the module answered before the erase
+         * (the gate above) and does not answer now, even after the restart.
+         * It exists, so this is a communication problem - but the version is
+         * one set, and its controller software must not go in without its
+         * cloud-module software. Stop; the board waits in update mode and the
+         * update can simply be run again. */
+        if (!hasEsp && ctx.pkg.requireEsp === true) {
+          Util.err("The cloud module answered before the erase but not now - stopping (this version needs it).");
+          throw new UploaderError(I18N.t("err.espReqLost"), I18N.t("hint.retry"));
         }
 
         if (hasEsp && ctx.pkg.esp) {
@@ -733,6 +749,71 @@ const Flows = {
     }
   },
 
+  /* ---- "only for boards with a cloud module" (2026-12-05) -----------------
+   * User: "an option to prevent any installation of the new update if the
+   * board doesn't have the ESP module, so the customer doesn't use the full
+   * capabilities firmware on the cheap board ... also on a new board without
+   * any firmware on ESP or STM".
+   *
+   * A version published with "requireEsp": true (Release Manager tick box,
+   * inside the SIGNED list) is installed only on a controller where a cloud
+   * module answers. How it can know, even on a blank board:
+   *   - a blank controller is reached in BOOT mode, where the system firmware
+   *     (update program) is installed first - that is what answers here;
+   *   - ESP_DETECT puts the module into its ROM download mode and asks it to
+   *     SYNC. That loader is in the chip itself, so a module with NO software
+   *     answers too. No module fitted -> no answer.
+   *
+   * Asked BEFORE anything is erased: a refused board keeps the controller
+   * software it has, and is sent back to it. On a blank board the update
+   * program stays installed (it had to be, to ask) but the controller
+   * software is never written.
+   *
+   * FAIL CLOSED: "no answer", "update program too old to ask" and "the
+   * command is unknown" all mean NOT installed. A module that is fitted but
+   * did not answer once only costs the user a second press of the button.
+   *
+   * Returns true when the check ran and a module answered, false when the
+   * version does not ask for it. Throws when the board is refused. */
+  async _requireEspGate(ctx, bl, step, espPossible) {
+    if (!ctx.pkg || ctx.pkg.requireEsp !== true) return false;
+    /* controller-only runs hide the cloud-module row: report on a visible one */
+    const row = ctx.mode === "controller" ? "app" : "esp";
+    step(row, "active", I18N.t("d.espReqCheck"), null);
+    Util.info("This version is only for boards with a cloud module - checking the controller before anything is erased...");
+
+    let found = false;
+    let cannotAsk = false;
+    if (!espPossible) {
+      /* rev 6+ board whose update program is older than 1.0.9: it would talk
+       * to the wrong pins, so its answer means nothing */
+      cannotAsk = true;
+      Util.warn("The update program on this controller is too old to check for a cloud module (needs 1.0.9 or newer).");
+    } else {
+      found = await bl.espDetect(true);
+      this._ck();
+    }
+
+    if (found) {
+      Util.ok("Cloud module found - this version may be installed on this controller.");
+      step(row, "active", I18N.t("d.espReqOk"), null);
+      return true;
+    }
+
+    Util.err(cannotAsk
+      ? "REFUSED: this version needs a cloud module and this controller cannot be asked - nothing was erased or installed."
+      : "REFUSED: this version needs a cloud module and none answered on this controller - nothing was erased or installed.");
+    /* Nothing was touched: hand the controller back to the software it has.
+     * (A blank board has none and simply stays in update mode.) */
+    try { await bl.jump(); } catch (e) { /* no reply expected */ }
+    await this._safeClose(bl.t);
+    const err = new UploaderError(
+      I18N.t(cannotAsk ? "err.espReqOldBl" : "err.espReq"),
+      I18N.t(cannotAsk ? "hint.espRev6" : "hint.espReq"));
+    err.espRequired = true;
+    throw err;
+  },
+
   /* ------------------------------------------------- individual (advanced) */
 
   /* Erase the controller software - the way out of any corner.
@@ -826,6 +907,10 @@ const Flows = {
       }
       await this._acquireWakeLock();
       const bl = await this._connectBootloader(ctx, { tries: 3 });
+      /* 2026-12-05: the same "only for boards with a cloud module" check as
+       * the full update, before the erase */
+      await this._requireEspGate(ctx, bl, () => {},
+        (bl.blVersion || 0) >= 0x00010009 || Cloud.boardNum(bl.boardRev || ctx.board) < 6);
       await bl.format(sec => ctx.onProgress && ctx.onProgress("erase", sec));
       await bl.writeApp(ctx.pkg.controller, f => ctx.onProgress && ctx.onProgress("write", f));
       await bl.verify();

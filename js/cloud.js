@@ -509,6 +509,14 @@ const Cloud = {
     const n = Object.assign({ controller: true, system: true, esp: "optional", expansion: "no" }, needs || {});
     const report = (name, frac) => { if (onProgress) onProgress(name, frac); };
     const pkg = { controller: null, system: null, esp: null, expansion: null };
+    /* 2026-12-05: "only for boards with a cloud module" - set by the Release
+     * Manager tick box, part of the signed list. It rides on the package, so
+     * every way of installing a version (this app, the HMI's update page)
+     * reaches Flows._requireEspGate without knowing about it. */
+    pkg.requireEsp = ver.requireEsp === true;
+    if (pkg.requireEsp) {
+      Util.info("Version " + ver.version + " is published for boards with a cloud module only.");
+    }
 
     /* Package license: versions published with a .lic file are BOUND to a
      * channel and to their exact controller binary (by hash). The token must
