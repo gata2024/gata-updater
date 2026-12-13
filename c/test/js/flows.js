@@ -491,6 +491,24 @@ const Flows = {
    * boot loader is dead until someone finds out why. */
   _espFull(ctx) {
     if (!ctx) return true;
+    /* 2026-12-13 (user: "why does it show not paired although I was paired
+     * before - why do you lose the pairing on the ESP?"). The HMI's System &
+     * Updates page knows, before it starts, whether the controller reported
+     * the cloud module's build (espBuildOfStm): then the module RUNS our
+     * firmware, so its boot loader and partition table are there and the
+     * application alone is enough - its Wi-Fi and its pairing key stay. This
+     * holds also with "First installation" ticked (kept ticked for mass
+     * installation) and when update mode was not reached through the running
+     * application. A module that reported no build (a brand-new board, a
+     * blank or unknown module) is still written whole. "New or replaced cloud
+     * module" still forces the whole image. The standalone updater never sets
+     * espRunsOurs: its behaviour is unchanged.
+     * BOTH must hold: the page's build can be an earlier board's (it is kept
+     * while the screen runs - mass installation), so it only counts when THIS
+     * controller was running its software at the start of this install
+     * (_espKeepOk, decided live in _establishUpdateMode). A brand-new board
+     * (blank controller) never passes that, so its module is written whole. */
+    if (ctx.espRunsOurs === true && ctx._espKeepOk === true && !ctx.espNewModule) return false;
     return !!(ctx.firstInstall || ctx.espNewModule || ctx._espKeepOk !== true);
   },
 
