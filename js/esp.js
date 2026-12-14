@@ -58,7 +58,9 @@ const Esp32 = {
    *                  that already runs. Boot loader, partition table and the
    *                  saved data are not touched.
    * The system firmware takes ONE module image per session, so the saved-data
-   * area cannot be skipped inside a combined write. */
+   * area cannot be skipped inside a combined write.
+   * 2026-12-14: NOT used by the flows any more - they use pickWrites (below),
+   * which never erases the saved data. Kept for the tests and the tools. */
   pickImage(files, full) {
     if (full && this.hasCompleteSet(files)) {
       Util.info("Cloud module: WHOLE image (new board, new or replaced module) - a module that was in use loses its saved Wi-Fi and pairing.");
@@ -72,5 +74,63 @@ const Esp32 = {
 
   hasCompleteSet(files) {
     return this.LAYOUT.every(p => files && files[p.key] && files[p.key].length > 0);
+  },
+
+  /* 2026-12-14 (user: "don't want to repair - if GATE answers, we are paired as
+   * before"). GATE answers "paired" only for the station KEY it paired with,
+   * and that key lives in the module's saved data. The combined image above ran
+   * from 0x1000 straight through that area (NVS 0x9000-0xDFFF), so after every
+   * whole write the module made a NEW key and GATE answered "none".
+   *
+   * The whole set now goes in TWO writes that leave the saved data alone:
+   *   1. from 0x0E000: boot_app0 + the program (one image, 0xE000 -> end)
+   *   2. from 0x01000: boot loader + partition table (one image, ends <= 0x9000)
+   * The system firmware erases exactly the size it is sent (4 KB sectors), so
+   * neither write reaches 0x9000-0xDFFF. A blank module still gets everything it
+   * needs to start (its empty saved-data area is set up by the program at its
+   * first start); a module in use keeps its Wi-Fi, its pairing key and its
+   * station id. The program goes first: a module in use is fully updated by
+   * write 1 alone, write 2 only matters to a blank one. */
+  NVS_START: 0x9000,
+  NVS_END: 0xE000,
+
+  /* One image from the lowest of `keys` to the end of the highest, 0xFF between. */
+  buildPartsImage(files, keys) {
+    const parts = this.LAYOUT.filter(p => keys.indexOf(p.key) >= 0);
+    for (const part of parts) {
+      if (!files[part.key]) throw new UploaderError("Missing ESP32 file: " + part.key + ".bin");
+    }
+    const base = Math.min.apply(null, parts.map(p => p.flashAddr));
+    let end = 0;
+    for (const part of parts) end = Math.max(end, (part.flashAddr - base) + files[part.key].length);
+    const image = new Uint8Array(end).fill(0xFF);
+    for (const part of parts) image.set(files[part.key], part.flashAddr - base);
+    return { addr: base, image };
+  },
+
+  /* The writes that go into the module - what every flow uses (2026-12-14).
+   *   full = false : [the program alone at 0x10000]
+   *   full = true  : [program from 0xE000, boot loader + partition table from 0x1000]
+   * No write ever covers the saved-data area. */
+  pickWrites(files, full) {
+    if (full && this.hasCompleteSet(files)) {
+      const prog = this.buildPartsImage(files, ["boot_app0", "firmware"]);
+      const boot = this.buildPartsImage(files, ["bootloader", "partitions"]);
+      if (boot.addr + boot.image.length > this.NVS_START || prog.addr < this.NVS_END) {
+        throw new UploaderError("The cloud-module files would overlap its saved data (0x9000-0xDFFF) - nothing written.");
+      }
+      Util.info("Cloud module: WHOLE set in two writes - the program from " + Util.hex(prog.addr, 5) +
+        " (" + Util.fmtBytes(prog.image.length) + "), then the boot loader + partition table from " +
+        Util.hex(boot.addr, 5) + " (" + Util.fmtBytes(boot.image.length) +
+        "). Its saved data (Wi-Fi, pairing key, 0x9000-0xDFFF) is not touched.");
+      return [
+        { addr: prog.addr, image: prog.image, what: "program", full: true },
+        { addr: boot.addr, image: boot.image, what: "boot loader + partition table", full: true },
+      ];
+    }
+    if (full) Util.warn("Cloud module: whole set asked for, but the package holds the application only.");
+    else Util.info("Cloud module: application only at " + Util.hex(this.APP_ONLY_ADDR, 5) +
+      " - saved Wi-Fi and pairing are kept.");
+    return [{ addr: this.APP_ONLY_ADDR, image: files.firmware, what: "program", full: false }];
   }
 };

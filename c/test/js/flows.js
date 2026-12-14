@@ -488,7 +488,10 @@ const Flows = {
    *                           (see Esp32.pickImage).
    * Anything not known to be a running station gets the whole image: a module
    * that loses its pairing can be paired again, a module written without its
-   * boot loader is dead until someone finds out why. */
+   * boot loader is dead until someone finds out why.
+   * 2026-12-14: "the whole image" is now the whole SET in two writes that keep
+   * the module's saved data (Esp32.pickWrites, _espWriteAll) - a whole write
+   * costs a second session, never the pairing. */
   _espFull(ctx) {
     if (!ctx) return true;
     /* 2026-12-13 (user: "why does it show not paired although I was paired
@@ -510,6 +513,54 @@ const Flows = {
      * (blank controller) never passes that, so its module is written whole. */
     if (ctx.espRunsOurs === true && ctx._espKeepOk === true && !ctx.espNewModule) return false;
     return !!(ctx.firstInstall || ctx.espNewModule || ctx._espKeepOk !== true);
+  },
+
+  /* 2026-12-14 (user: "don't want to repair - if GATE answers, we are paired as
+   * before"): every flow writes the cloud module through here. Esp32.pickWrites
+   * gives one write (the program at 0x10000) or - the whole set, _espFull - two
+   * writes that never touch the module's saved data (program from 0xE000, then
+   * boot loader + partition table from 0x1000). The system firmware takes ONE
+   * module image per session and restarts the controller after ESP_COMPLETE,
+   * so between two writes the update connection is made again
+   * (_connectBootloader - it also brings a controller that came back in its
+   * program into update mode) and the module is found again before write 2.
+   * Returns the session to carry on with (the caller closes or reconnects
+   * after the last write, as before). */
+  async _espWriteAll(ctx, bl, step) {
+    const writes = Esp32.pickWrites(ctx.pkg.esp, this._espFull(ctx));
+    const total = writes.reduce((n, w) => n + w.image.length, 0) || 1;
+    let done = 0;
+    for (let i = 0; i < writes.length; i++) {
+      const w = writes[i];
+      if (i > 0) {
+        Util.info("Controller restarts after the cloud-module write - reconnecting for the " +
+          w.what + " (write " + (i + 1) + " of " + writes.length + ")...");
+        try { await bl.t.close(); } catch (e) { /* the port is dropping anyway */ }
+        step("connect", "active", I18N.t("d.reconWait"), null);
+        await Util.sleep(ctx.demo ? 300 : 4000);
+        bl = await this._connectBootloader(ctx, { tries: 12, delay: 1200 });
+        step("connect", "done", I18N.t("d.reconnected"), 1);
+        step("esp", "active", I18N.t("d.espCheck"), null);
+        const again = await bl.espDetect(false);
+        this._ck();
+        if (!again) {
+          Util.err("The cloud module did not answer before its " + w.what + " - run the update again " +
+            "(its program is in; its saved data is untouched).");
+          throw new UploaderError(I18N.t("err.noEsp"), I18N.t("hint.retry"));
+        }
+      }
+      Util.info("Cloud module write " + (i + 1) + " of " + writes.length + ": " + w.what + " at " +
+        Util.hex(w.addr, 5) + " (" + Util.fmtBytes(w.image.length) + ")");
+      const base = done;
+      await bl.espWrite(w.addr, w.image,
+        f => {
+          const p = (base + f * w.image.length) / total;
+          step("esp", "active", I18N.t("d.espProg", { p: Math.round(p * 100) }), p);
+        },
+        msg => step("esp", "active", msg, null));
+      done += w.image.length;
+    }
+    return bl;
   },
 
   async runFullUpdate(ctx) {
@@ -568,11 +619,8 @@ const Flows = {
         this._ck();
         if (!hasEsp) throw new UploaderError(I18N.t("err.noEsp"), I18N.t("hint.noEsp"));
 
-        const { image, addr } = Esp32.pickImage(ctx.pkg.esp, this._espFull(ctx));
         step("esp", "active", I18N.t("d.espFound"), 0);
-        await bl.espWrite(addr, image,
-          f => step("esp", "active", I18N.t("d.espProg", { p: Math.round(f * 100) }), f),
-          msg => step("esp", "active", msg, null));
+        bl = await this._espWriteAll(ctx, bl, step);   /* 2026-12-14: saved data kept */
         step("esp", "done", I18N.t("d.espDone"), 1);
         try { await bl.t.close(); } catch (e) { /* controller resets itself */ }
 
@@ -685,11 +733,8 @@ const Flows = {
         }
 
         if (hasEsp && ctx.pkg.esp) {
-          const { image, addr } = Esp32.pickImage(ctx.pkg.esp, this._espFull(ctx));
           step("esp", "active", I18N.t("d.espFound"), 0);
-          await bl.espWrite(addr, image,
-            f => step("esp", "active", I18N.t("d.espProg", { p: Math.round(f * 100) }), f),
-            msg => step("esp", "active", msg, null));
+          bl = await this._espWriteAll(ctx, bl, step);   /* 2026-12-14: saved data kept */
           step("esp", "done", I18N.t("d.espDone"), 1);
           /* The STM32 restarts itself after ESP_COMPLETE; the app region is
            * erased, so the bootloader waits for us - reconnect, no hurry. */
@@ -1153,7 +1198,7 @@ const Flows = {
         throw new UploaderError(I18N.t("err.noEspFiles"));
       }
       await this._acquireWakeLock();
-      const bl = await this._connectBootloader(ctx, { tries: 3 });
+      let bl = await this._connectBootloader(ctx, { tries: 3 });
       /* Same rev 6 rule as the main flows: only system firmware 1.0.9+
        * reaches the ESP32 on a rev 6 board (USART3/PD8-PD9). */
       if ((bl.blVersion || 0) < 0x00010009 && Cloud.boardNum(bl.boardRev || ctx.board) >= 6) {
@@ -1161,8 +1206,13 @@ const Flows = {
       }
       const hasEsp = await bl.espDetect(true);
       if (!hasEsp) throw new UploaderError(I18N.t("err.noEsp"), I18N.t("hint.noEsp"));
-      const { image, addr } = Esp32.pickImage(ctx.pkg.esp, this._espFull(ctx));
-      await bl.espWrite(addr, image, f => ctx.onProgress && ctx.onProgress("esp", f));
+      /* 2026-12-14: through _espWriteAll (saved data kept); its progress also
+       * reaches onProgress, as before */
+      const stepEsp = (id, st, d, p) => {
+        if (ctx.ui && ctx.ui.step) ctx.ui.step(id, st, d, p);
+        if (id === "esp" && p != null && ctx.onProgress) ctx.onProgress("esp", p);
+      };
+      bl = await this._espWriteAll(ctx, bl, stepEsp);
       try { await bl.t.close(); } catch (e) { /* ignore */ }
       Util.ok("ESP32 update finished - controller restarts.");
       ok = true;
